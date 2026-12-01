@@ -13,6 +13,18 @@ const CONTENT_WIDTH = PAGE_WIDTH - (MARGIN_X * 2);
 const HEADER_Y = 7;
 const BODY_TOP = 13;
 const BODY_BOTTOM = 282;
+
+// Inline evidence (Custom and Building Manager reports) has a different
+// geometry from the separate 12-photo-per-page inspection gallery.
+const INLINE_PHOTO_COLUMNS = 3;
+const INLINE_PHOTO_CAPTION_HEIGHT = 6;
+const INLINE_PHOTO_IMAGE_HEIGHT = 38;
+const INLINE_PHOTO_ROW_GAP = 2.5;
+const INLINE_PHOTO_CELL_HEIGHT = INLINE_PHOTO_CAPTION_HEIGHT + INLINE_PHOTO_IMAGE_HEIGHT;
+const INLINE_PHOTO_MAX_PER_PAGE = INLINE_PHOTO_COLUMNS * Math.floor(
+  (BODY_BOTTOM - BODY_TOP + INLINE_PHOTO_ROW_GAP) /
+  (INLINE_PHOTO_CELL_HEIGHT + INLINE_PHOTO_ROW_GAP)
+);
 const FOOTER_LINE_Y = 286.5;
 
 const NAVY: [number, number, number] = [10, 37, 64];
@@ -1326,6 +1338,16 @@ async function drawCustomReportPages(
   onProgress?: (message: string) => void
 ): Promise<void> {
   const runningTitle = resolvedRunningTitle(report);
+  const expectedPhotoIds = new Set(report.photos.map((photo) => photo.id));
+  const embeddedPhotoIds = new Set<string>();
+  // Count actual successful image placements, not pages or distinct JPEG
+  // byte streams (jsPDF may reuse the same image object on several pages).
+  const recordEmbeddedPhoto = (photo: ReportPhoto) => {
+    if (!expectedPhotoIds.has(photo.id) || embeddedPhotoIds.has(photo.id)) {
+      throw new Error(`Custom Report PDF validation failed: unexpected or repeated photo "${photo.name || photo.id}".`);
+    }
+    embeddedPhotoIds.add(photo.id);
+  };
   let y = drawGenericOverview(pdf, report);
 
   if (y + 24 > BODY_BOTTOM) y = addContentPage(pdf, report, runningTitle);
@@ -1398,15 +1420,21 @@ async function drawCustomReportPages(
       }
 
       if (buildingManagementItemPhotos(report, item.id) > 0) {
-        y = await drawBuildingManagementItemPhotoEvidence(pdf, report, area, item, y, onProgress);
+        y = await drawBuildingManagementItemPhotoEvidence(pdf, report, area, item, y, onProgress, recordEmbeddedPhoto);
       }
       y += 3;
     }
 
     if (buildingManagementCategoryPhotoList(report, area).length > 0) {
-      y = await drawBuildingManagementCategoryPhotoEvidence(pdf, report, area, y, onProgress);
+      y = await drawBuildingManagementCategoryPhotoEvidence(pdf, report, area, y, onProgress, recordEmbeddedPhoto);
     }
     y += 3;
+  }
+
+  if (embeddedPhotoIds.size !== expectedPhotoIds.size) {
+    throw new Error(
+      `Custom Report PDF validation failed: embedded ${embeddedPhotoIds.size} of ${expectedPhotoIds.size} report photographs. Review photo assignments before retrying.`
+    );
   }
 }
 
@@ -1551,20 +1579,21 @@ async function drawBuildingManagementItemPhotoEvidence(
   area: InspectionArea,
   item: InspectionItem,
   startY: number,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  onPhotoEmbedded?: (photo: ReportPhoto) => void
 ): Promise<number> {
   const photos = buildingManagementItemPhotoList(report, item.id);
   if (!photos.length) return startY;
 
   const template = getReportTemplate(report.details.reportType);
   const runningTitle = template.shortLabel;
-  const columns = 3;
+  const columns = INLINE_PHOTO_COLUMNS;
   const gapX = 3;
-  const gapY = 2.5;
+  const gapY = INLINE_PHOTO_ROW_GAP;
   const cellWidth = (CONTENT_WIDTH - (gapX * (columns - 1))) / columns;
-  const captionHeight = 6;
-  const imageHeight = 38;
-  const cellHeight = captionHeight + imageHeight;
+  const captionHeight = INLINE_PHOTO_CAPTION_HEIGHT;
+  const imageHeight = INLINE_PHOTO_IMAGE_HEIGHT;
+  const cellHeight = INLINE_PHOTO_CELL_HEIGHT;
   let y = startY;
   let embedded = 0;
 
@@ -1615,6 +1644,7 @@ async function drawBuildingManagementItemPhotoEvidence(
         'FAST'
       );
 
+      onPhotoEmbedded?.(photo);
       embedded += 1;
       if (embedded % 4 === 0) await yieldToBrowser();
     }
@@ -1634,20 +1664,21 @@ async function drawBuildingManagementCategoryPhotoEvidence(
   report: ReportData,
   area: InspectionArea,
   startY: number,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  onPhotoEmbedded?: (photo: ReportPhoto) => void
 ): Promise<number> {
   const photos = buildingManagementCategoryPhotoList(report, area);
   if (!photos.length) return startY;
 
   const template = getReportTemplate(report.details.reportType);
   const runningTitle = template.shortLabel;
-  const columns = 3;
+  const columns = INLINE_PHOTO_COLUMNS;
   const gapX = 3;
-  const gapY = 2.5;
+  const gapY = INLINE_PHOTO_ROW_GAP;
   const cellWidth = (CONTENT_WIDTH - (gapX * (columns - 1))) / columns;
-  const captionHeight = 6;
-  const imageHeight = 38;
-  const cellHeight = captionHeight + imageHeight;
+  const captionHeight = INLINE_PHOTO_CAPTION_HEIGHT;
+  const imageHeight = INLINE_PHOTO_IMAGE_HEIGHT;
+  const cellHeight = INLINE_PHOTO_CELL_HEIGHT;
   let y = startY;
   let embedded = 0;
 
@@ -1710,6 +1741,7 @@ async function drawBuildingManagementCategoryPhotoEvidence(
         'FAST'
       );
 
+      onPhotoEmbedded?.(photo);
       embedded += 1;
       if (embedded % 4 === 0) await yieldToBrowser();
     }
@@ -3306,6 +3338,11 @@ export async function generateReportPdf(
       ? 3 + photoPageMinimum
       : report.details.reportType === 'Exit'
       ? 2 + (report.areas.length ? 1 : 0) + photoPageMinimum
+      : report.details.reportType === 'Custom'
+      // Custom photos share the content/overview pages. Cover and closing
+      // each occupy at least one separate page. Exact evidence coverage
+      // is also checked by drawCustomReportPages.
+      ? 2 + Math.max(1, Math.ceil(report.photos.length / INLINE_PHOTO_MAX_PER_PAGE))
       : report.details.reportType === 'BuildingManagementMonthly' ||
         report.details.reportType === 'UpdatedBusinessManagement'
       ? 3
