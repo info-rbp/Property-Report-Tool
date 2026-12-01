@@ -133,6 +133,7 @@ async function verifyPdf(name: string, data: ReportData, minimumPages: number, m
   }
 
   console.log(`${name} PDF regression check passed: ${pageCount} pages, ${blob.size} bytes.`);
+  return pageCount;
 }
 
 const routineReport: ReportData = {
@@ -431,6 +432,56 @@ console.log('HEIC/HEIF picker, drag-and-drop and MIME detection regression check
 
 
 await verifyPdf('CustomWasteManagement', customWasteReport, 7, 10_000);
+
+// Photo-heavy Custom Reports render evidence inline, not in a separate
+// 12-photo gallery. Reproduce a large, category-level inspection shape with
+// synthetic JPEGs only: 21 sections and 752 unique evidence placements.
+const photoHeavyCustom = createBlankReport('Custom', {
+  id: 'photo-heavy-custom-test',
+  address: 'Synthetic photo-heavy inspection, WA',
+});
+photoHeavyCustom.details.formName = 'Photographic Inspection Report';
+photoHeavyCustom.details.inspectingAgent = 'Regression Test Inspector';
+photoHeavyCustom.details.agentSignName = 'Regression Test Inspector';
+const sectionPhotoCounts = [0, 42, 31, 32, 30, 31, 28, 20, 20, 22, 22, 21, 37, 27, 31, 32, 59, 46, 42, 179, 0];
+photoHeavyCustom.areas = sectionPhotoCounts.map((_, index) => ({
+  id: `photo-heavy-area-${index}`,
+  name: `Inspection section ${index + 1}`,
+  items: [{ id: `photo-heavy-item-${index}`, name: 'Condition observations', agentComments: '' }],
+}));
+photoHeavyCustom.photos = photoHeavyCustom.areas.flatMap((area, index) =>
+  Array.from({ length: sectionPhotoCounts[index] }, (_, photoIndex) => ({
+    id: `photo-heavy-${index}-${photoIndex}`,
+    name: `Section evidence ${photoIndex + 1}`,
+    areaName: area.name,
+    photoIndex: photoIndex + 1,
+    dataUrl: photoIndex % 2 === 0 ? LANDSCAPE_JPEG : PORTRAIT_JPEG,
+  })),
+);
+if (photoHeavyCustom.photos.length !== 752 || validateReportStructure(photoHeavyCustom).length !== 0) {
+  throw new Error('Photo-heavy Custom Report fixture is invalid.');
+}
+const compactCustomPages = await verifyPdf('CustomPhotoHeavy', photoHeavyCustom, 53, 10_000);
+const legacyGalleryMinimum = 3 + Math.ceil(photoHeavyCustom.photos.length / 12);
+if (compactCustomPages >= legacyGalleryMinimum) {
+  throw new Error(`Custom photo-heavy fixture no longer reproduces the former false rejection: ${compactCustomPages} pages vs old minimum ${legacyGalleryMinimum}.`);
+}
+console.log(`Custom inline photo regression: all 752 evidence placements validated; ${compactCustomPages} pages accepted instead of the old ${legacyGalleryMinimum}-page minimum.`);
+
+// A compact page count must not make missing sources acceptable.
+const missingCustomPhoto = structuredClone(customWasteReport);
+delete missingCustomPhoto.photos[0].dataUrl;
+delete missingCustomPhoto.photos[0].url;
+let missingCustomPhotoRejected = false;
+try {
+  await generateReportPdf(missingCustomPhoto);
+} catch (error) {
+  missingCustomPhotoRejected = error instanceof Error && error.message.includes('no available image source');
+}
+if (!missingCustomPhotoRejected) {
+  throw new Error('Custom Report PDF unexpectedly accepted missing photo evidence.');
+}
+
 
 for (const template of REPORT_TEMPLATES.filter((item) => !['Entry', 'Routine', 'Exit', 'KeyReceipt'].includes(item.type))) {
   const extended = createBlankReport(template.type, {
