@@ -1,3 +1,4 @@
+import { handleSalesBrochureApi } from './salesBrochure';
 import { assertSameOrigin, AuthError, handleAuthApi, requestIdentity } from './auth';
 import { isBuildingManagementTemplate, reportInstanceLabel } from '../src/data/reportCatalogue';
 import { normalizeAreaName } from '../src/lib/reportFormatting';
@@ -333,6 +334,8 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   const identity = await requestIdentity(request, env);
   const userEmail = identity.email;
   assertSameOrigin(request);
+  const brochureResponse = await handleSalesBrochureApi(request, env, identity);
+  if (brochureResponse) return brochureResponse;
   const workflowResponse = await handleWorkflowApi(request, env, userEmail);
   if (workflowResponse) return workflowResponse;
 
