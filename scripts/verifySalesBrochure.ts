@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { BrochurePreview } from '../src/components/SalesBrochureEditor';
+import { generateSalesBrochurePdf,planBrochurePage } from '../src/lib/salesBrochurePdf';
+import { parseBrochureBody,validateBrochureContent } from '../src/types/salesBrochure';
+import type { BrochurePage } from '../src/types/salesBrochure';
+import { handleSalesBrochureApi } from '../worker/salesBrochure';
+const db=new Database(':memory:');
+const migration=readFileSync('migrations/0004_sales_brochure.sql','utf8');
+db.exec(migration);db.exec(migration);
+const rows=db.query('SELECT *,0 AS has_photo FROM sales_brochure_pages ORDER BY page_no').all() as BrochurePage[];
+assert.equal(rows.length,23);
+for(const page of rows){
+  validateBrochureContent(page,page.page_no);
+  const ops=planBrochurePage(page);
+  assert(ops.length>15);
+  assert(ops.some(o=>o.kind==='text'&&o.value.includes('REVIEW DRAFT')));
+  for(const o of ops){assert(o.x>=0&&o.y>=0&&o.x<=210&&o.y<=297);if(o.kind!=='text')assert(o.x+o.w<=210.001&&o.y+o.h<=297.001);}
+}
+assert.equal(parseBrochureBody(rows[18].body).filter(b=>b.kind==='table').length,3);
+assert.equal(parseBrochureBody(rows[22].body).filter(b=>b.kind==='table').length,1);
+assert.throws(()=>planBrochurePage({...rows[0],title:'x'.repeat(181)}));
+assert.throws(()=>planBrochurePage({...rows[1],body:'a '.repeat(9000)}),/too long/);
+assert.throws(()=>validateBrochureContent({...rows[13],body:'|A|B|\n|C|'},14),/Tables/);
+const markup=renderToStaticMarkup(createElement(BrochurePreview,{page:rows[0]}));
+assert(markup.includes('Brochure preview:'));assert(markup.includes('Image pending'));
+const blob=await generateSalesBrochurePdf(rows);
+const bytes=new Uint8Array(await blob.arrayBuffer());assert(bytes.length>20000);
+const pdfText=new TextDecoder('latin1').decode(bytes);assert.match(pdfText,/\/Count 23\b/);
+const out=process.env.PDF_VERIFY_OUTPUT_DIR||'render-artifacts';mkdirSync(out,{recursive:true});writeFileSync(out+'/sales-brochure-review.pdf',bytes);
+const env={DB:{prepare(sql:string){return {bind(...params:any[]){return {first:async()=>db.query(sql).get(...params)};},all:async()=>({results:db.query(sql).all()})};}},REPORT_STORAGE:{}} as unknown as Parameters<typeof handleSalesBrochureApi>[1];
+const identity={email:'fixture@example.invalid',role:'staff' as const,authMethod:'password' as const};
+const base='https://report.creation.proinspect.systems/api/sales-brochure/pages';
+const list=await handleSalesBrochureApi(new Request(base),env,identity);assert.equal(list?.status,200);const saved=await list!.json() as BrochurePage[];assert.equal(saved.length,23);assert(!('photo_key' in saved[0]));
+const draft={...saved[1],title:'Edited test title'};
+const save=()=>handleSalesBrochureApi(new Request(base+'/2',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft)}),env,identity);
+const changed=await save();assert.equal(changed?.status,200);assert.equal((await changed!.json() as BrochurePage).revision,2);
+assert.equal((await save())?.status,409);
+assert.equal((await handleSalesBrochureApi(new Request(base+'/24'),env,identity))?.status,404);
+await assert.rejects(()=>handleSalesBrochureApi(new Request('https://signing.proinspect.systems/api/sales-brochure/pages'),env,identity),/restricted/);
+console.log('Sales brochure: 23-page seed, all layouts, PDF export, preview, validation, revision conflicts and host boundary verified.');

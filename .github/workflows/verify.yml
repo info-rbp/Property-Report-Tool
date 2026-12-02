@@ -50,6 +50,8 @@ jobs:
         run: |
           mkdir -p render-artifacts
           PDF_VERIFY_OUTPUT_DIR=render-artifacts bun run pdf:verify
+      - name: Sales brochure regression
+        run: PDF_VERIFY_OUTPUT_DIR=render-artifacts bun run scripts/verifySalesBrochure.ts
       - name: Upload PDF regression artifacts
         uses: actions/upload-artifact@v4
         with:

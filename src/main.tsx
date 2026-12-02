@@ -1,3 +1,4 @@
+import SalesBrochureEditor from './components/SalesBrochureEditor';
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
@@ -10,6 +11,6 @@ const root = createRoot(document.getElementById('root')!);
 
 root.render(
   <StrictMode>
-    {signingMatch ? <PublicSigningApp token={decodeURIComponent(signingMatch[1])} /> : <AuthGate><App /></AuthGate>}
+    {signingMatch ? <PublicSigningApp token={decodeURIComponent(signingMatch[1])} /> : <AuthGate>{/^\/sales-brochure\/?$/.test(window.location.pathname) ? <SalesBrochureEditor /> : <App />}</AuthGate>}
   </StrictMode>,
 );
