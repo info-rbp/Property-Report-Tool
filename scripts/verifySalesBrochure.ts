@@ -5,14 +5,15 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BrochurePreview } from '../src/components/SalesBrochureEditor';
 import { generateSalesBrochurePdf,planBrochurePage } from '../src/lib/salesBrochurePdf';
-import { parseBrochureBody,validateBrochureContent,validateBrochureOrder,moveBrochurePage,resolveBrochureReferences,brochurePalette,ORIGINAL_PAGE_ORDER,WELCOME_PAGE_ID } from '../src/types/salesBrochure';
-import type { BrochurePage, BrochureDocument } from '../src/types/salesBrochure';
+import { parseBrochureBody,validateBrochureContent,validateBrochureOrder,moveBrochurePage,resolveBrochureReferences,brochurePalette,ORIGINAL_PAGE_ORDER,WELCOME_PAGE_ID,MAX_BROCHURE_PAGES,NEW_BROCHURE_LAYOUTS,createBrochurePageContent,insertBrochurePage,missingBrochureReferences } from '../src/types/salesBrochure';
+import type { BrochurePage, BrochureDocument, NewBrochurePageResult } from '../src/types/salesBrochure';
 import { handleSalesBrochureApi } from '../worker/salesBrochure';
 const db=new Database(':memory:');
 const migration=readFileSync('migrations/0004_sales_brochure.sql','utf8');
 db.exec(migration);db.exec(migration);
 const structureMigration=readFileSync('migrations/0005_sales_brochure_structure.sql','utf8');
 db.exec(structureMigration);db.exec(structureMigration);
+const customMigration=readFileSync('migrations/0006_sales_brochure_custom_pages.sql','utf8');db.exec(customMigration);db.exec(customMigration);
 const rows=db.query('SELECT *,0 AS has_photo FROM sales_brochure_pages ORDER BY page_no').all() as BrochurePage[];
 assert.equal(rows.length,23);
 for(const page of rows){
@@ -58,7 +59,11 @@ await assert.rejects(()=>generateSalesBrochurePdf(populated,async()=>{throw new 
 console.log('PASS: all 23 populated-photo layouts, authenticated preview URLs, 21 JPEG loads, complete A4 PDF and missing-image error.');
 
 const photoObjects=new Map<string,Uint8Array>();
-const env={DB:{prepare(sql:string){return {first:async()=>db.query(sql).get(),bind(...params:any[]){return {first:async()=>db.query(sql).get(...params)};},all:async()=>({results:db.query(sql).all()})};}},REPORT_STORAGE:{
+type FixtureValue=string|number|null;
+function fixtureStatement(sql:string,params:FixtureValue[]=[]){
+  return {first:async()=>db.query(sql).get(...params),all:async()=>({results:db.query(sql).all(...params)}),bind(...args:FixtureValue[]){return fixtureStatement(sql,args);},execute(){const result=db.query(sql).run(...params);return {success:true,meta:{changes:result.changes}};}};
+}
+const env={DB:{prepare(sql:string){return fixtureStatement(sql);},async batch(statements:ReturnType<typeof fixtureStatement>[]){return db.transaction(()=>statements.map(statement=>statement.execute()))();}},REPORT_STORAGE:{
   async put(key:string,bytes:Uint8Array){photoObjects.set(key,new Uint8Array(bytes));},
   async get(key:string){const bytes=photoObjects.get(key);return bytes?{body:bytes,size:bytes.length}:null;},
   async delete(key:string){photoObjects.delete(key);}
@@ -132,7 +137,7 @@ const original5=rows[4];
 assert.match(resolveBrochureReferences(original5,order).callout_text,/on page 3 or compare recurring/);
 const ref=resolveBrochureReferences({...rows[2],body:'See page [[page:19]].'},order);
 assert.equal(ref.body,'See page 3.');
-assert.throws(()=>resolveBrochureReferences({...rows[2],body:'See page [[page:99]].'},order));
+assert.equal(resolveBrochureReferences({...rows[2],body:'See page [[page:99]].'},order).body,'See a section not included in this draft.');
 const orderedPages=finalDoc.pages.map(p=>({...p,has_photo:![19,23,24].includes(p.page_no)}));
 for(const theme of ['navy','editorial'] as const){
   const options={order:finalDoc.order,theme,adaptive:true};
@@ -160,3 +165,77 @@ assert(sparseClassic&&sparseAdaptive&&sparseAdaptive.h>sparseClassic.h,'Adaptive
 const longCover={...populated[0],category:'WELCOME TO PROINSPECT',title:'Bringing innovative solutions to residential property',subtitle:'Practical inspections, reports, viewings and coordinated maintenance support for clients across Perth.',callout_heading:'Contact ProInspect',callout_text:'Discuss your property requirements and request an individually agreed scope and quote for ongoing support.'};
 assert(planBrochurePage(longCover).length>15);
 console.log('PASS: persistent ordering, reorder conflicts, editable optional letter, stable photo IDs, dynamic references and page numbers, full-bleed cover, adaptive whitespace, both themes, and 24-page PDF.');
+
+const createUrl=documentUrl+'/pages';
+const add=(revision:number,afterId:number,layout:unknown)=>handleSalesBrochureApi(new Request(createUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,afterId,layout})}),env,identity);
+const before=await readDoc();
+assert.equal(before.archivedPages.length,0);
+assert.equal((await add(before.revision,1,'cover'))?.status,400);
+assert.equal((await add(before.revision,99,'landscape'))?.status,400);
+assert.equal((await writeDoc({...before,order:[1,99]}))?.status,400);
+assert.equal((await writeDoc({...before,order:[2,1]}))?.status,400);
+assert.equal((await readDoc()).revision,before.revision);
+assert.throws(()=>validateBrochureOrder(Array.from({length:MAX_BROCHURE_PAGES+1},(_,i)=>i+1)));
+assert.throws(()=>insertBrochurePage([1,2],2,1));
+for(const template of NEW_BROCHURE_LAYOUTS){
+  const samplePage:BrochurePage={...createBrochurePageContent(template.layout),page_no:25,has_photo:false,revision:1,updated_at:'2026-12-02',updated_by:'fixture'};
+  assert.equal(planBrochurePage(samplePage,{order:[1,25]}).filter(o=>o.kind==='photo').length,0,'No blank image slot on new '+template.layout+' page');
+}
+const concurrent=await Promise.all([add(before.revision,1,'letter'),add(before.revision,1,'letter')]);
+assert.deepEqual(concurrent.map(r=>r?.status).sort(),[201,409]);
+const winner=concurrent.find(r=>r?.status===201)!;
+const result=await winner.json() as NewBrochurePageResult;
+const id=result.pageId;
+assert.equal(id,25);assert.equal(result.document.order[1],id);assert.equal(result.document.pages.length,25);
+assert.equal(result.document.pages[1].layout,'letter');
+assert.equal((db.query('SELECT COUNT(*) AS count FROM sales_brochure_custom_pages').get() as {count:number}).count,1,'No orphan page on concurrent creation');
+const fresh=result.document.pages[1];
+const editedResponse=await handleSalesBrochureApi(new Request(base+'/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...fresh,title:'Custom client letter',lead:'Dear client,',body:'Thank you for your enquiry.'})}),env,identity);
+assert.equal(editedResponse?.status,200);
+const customEdited=await editedResponse!.json() as BrochurePage;
+assert.equal(customEdited.revision,2);
+const uploadedCustom=await handleSalesBrochureApi(new Request(base+'/'+id+'/photo?revision=2',{method:'PUT',headers:{'Content-Type':'image/jpeg'},body:jpeg}),env,identity);
+assert.equal(uploadedCustom?.status,200);assert.equal((await uploadedCustom!.json() as BrochurePage).revision,3);
+const expanded=await readDoc();
+const removed=await writeDoc({...expanded,order:expanded.order.filter(p=>![id,19,16,23].includes(p))});
+assert.equal(removed?.status,200);
+const reduced=await removed!.json() as BrochureDocument;
+assert.equal(reduced.pages.length,21);assert.equal(reduced.archivedPages.length,4);
+assert(!reduced.pages.some(p=>p.page_no===id));
+assert(reduced.archivedPages.some(p=>p.page_no===id&&p.title==='Custom client letter'&&p.has_photo&&p.revision===3));
+assert.equal((await writeDoc({...expanded,order:expanded.order.filter(p=>p!==2)}))?.status,409);
+const reduced5=reduced.pages.find(p=>p.page_no===5)!;
+assert.equal(resolveBrochureReferences(reduced5,reduced.order).callout_text,'Request an individually agreed scope and quotation.');
+const explicit={...reduced5,body:'See page [[page:19]].'};
+assert.deepEqual(missingBrochureReferences(explicit,reduced.order),[19]);
+assert.equal(resolveBrochureReferences(explicit,reduced.order).body,'See a section not included in this draft.');
+const reducedPdf=await generateSalesBrochurePdf(reduced.pages,async()=>jpeg,{theme:reduced.theme,adaptive:reduced.adaptive});
+assert.match(new TextDecoder('latin1').decode(new Uint8Array(await reducedPdf.arrayBuffer())),/\/Count 21\b/);
+const restoredResponse=await writeDoc({...reduced,order:insertBrochurePage(reduced.order,id,1)});
+assert.equal(restoredResponse?.status,200);
+const restored=await restoredResponse!.json() as BrochureDocument;
+const restoredPage=restored.pages[1];assert.equal(restoredPage.page_no,id);assert.equal(restoredPage.title,'Custom client letter');assert.equal(restoredPage.body,'Thank you for your enquiry.');assert.equal(restoredPage.revision,3);assert.equal(restoredPage.has_photo,true);
+const restoredImage=await handleSalesBrochureApi(new Request(base+'/'+id+'/photo?revision=3'),env,identity);
+assert.equal(restoredImage?.status,200);assert.deepEqual(new Uint8Array(await restoredImage!.arrayBuffer()),jpeg);
+const restoreOriginal=await writeDoc({...restored,order:insertBrochurePage(restored.order,19,1)});
+assert.equal(restoreOriginal?.status,200);
+const restoredOriginal=await restoreOriginal!.json() as BrochureDocument;
+assert.equal(restoredOriginal.pages[1].page_no,19);
+assert.equal(restoredOriginal.pages[1].title,rows[18].title);
+const another=await add(restoredOriginal.revision,19,'table');assert.equal(another?.status,201);
+const second=await another!.json() as NewBrochurePageResult;assert.equal(second.pageId,26);assert.equal(second.document.pages[2].layout,'table');
+const customOrder=moveBrochurePage(second.document.order,second.pageId,second.document.order.length-1);
+const customMovedResponse=await writeDoc({...second.document,order:customOrder});assert.equal(customMovedResponse?.status,200);
+const customMoved=await customMovedResponse!.json() as BrochureDocument;
+assert.equal(customMoved.pages.at(-1)?.page_no,26);
+const variablePdf=await generateSalesBrochurePdf(customMoved.pages,async()=>jpeg,{theme:customMoved.theme,adaptive:customMoved.adaptive});
+const variableBytes=new Uint8Array(await variablePdf.arrayBuffer());
+assert.match(new TextDecoder('latin1').decode(variableBytes),new RegExp('/Count '+customMoved.pages.length+'\\b'));
+writeFileSync(out+'/sales-brochure-custom-pages.pdf',variableBytes);
+const coverOnlyResponse=await writeDoc({...customMoved,order:[1]});assert.equal(coverOnlyResponse?.status,200);
+const coverOnly=await coverOnlyResponse!.json() as BrochureDocument;assert.equal(coverOnly.pages.length,1);assert.equal(coverOnly.archivedPages.length,25);
+const singlePdf=await generateSalesBrochurePdf(coverOnly.pages,async()=>jpeg,{theme:coverOnly.theme,adaptive:coverOnly.adaptive});
+assert.match(new TextDecoder('latin1').decode(new Uint8Array(await singlePdf.arrayBuffer())),/\/Count 1\b/);
+assert.equal((await writeDoc({...coverOnly,order:[]}))?.status,400);
+await assert.rejects(()=>handleSalesBrochureApi(new Request(createUrl,{method:'POST',body:JSON.stringify({revision:coverOnly.revision,afterId:1,layout:'landscape'})}),env,{...identity,role:'viewer'} as unknown as typeof identity),/restricted/);
+console.log('PASS: create from six templates, atomic concurrent creation, remove and restore custom and original pages, retained photos and content, variable page counts, cover protection and excluded references.');
