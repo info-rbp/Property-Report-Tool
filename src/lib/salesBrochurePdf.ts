@@ -55,10 +55,10 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
     for(let r=0;r<rows.length;r++){
       const header=r===0, pt=n>=5?8.1:n===2?9.4:9.2;
       const height=Math.max(...rows[r].map((cell,i)=>measure(cell,widths[i]-4,pt,header||i===0)),pt*scale*0.435)+3.4;
-      rect(x,y,w,height,header?C.navy:r%2===0?C.white:C.pale);
+      rect(x,y,w,height,header?C.navy:isCover?C.coverPanel:r%2===0?C.white:C.pale);
       let cx=x;
       for(let i=0;i<n;i++){
-        text(rows[r][i],cx+2,y+1.5,widths[i]-4,pt,header||i===0,header?C.white:C.navy);
+        text(rows[r][i],cx+2,y+1.5,widths[i]-4,pt,header||i===0,header||isCover?C.white:C.ink);
         cx+=widths[i];
       }
       y+=height;
@@ -70,7 +70,7 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
     for(const b of items){
       if(b.kind==='table')y=table(b.rows,x,y,w);
       else if(b.kind==='item')y=item(b,x,y,w,true);
-      else y=text(b.text,x,y,w,10.3)+3;
+      else y=text(b.text,x,y,w,10.3,false,isCover?C.white:C.body)+3;
     }
     return y;
   };
