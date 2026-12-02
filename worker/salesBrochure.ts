@@ -1,7 +1,7 @@
 import { AuthError, isReportEditorHost } from './auth';
 import type { AuthIdentity } from './auth';
-import { BROCHURE_PAGE_COUNT, validateBrochureContent } from '../src/types/salesBrochure';
-import type { BrochurePage, BrochureContent } from '../src/types/salesBrochure';
+import { WELCOME_PAGE_ID, validateBrochureContent, validateBrochureSettings, validateBrochureOrder } from '../src/types/salesBrochure';
+import type { BrochurePage, BrochureContent, BrochureDocument, BrochureTheme } from '../src/types/salesBrochure';
 
 interface BrochureEnv { DB:D1Database; REPORT_STORAGE:R2Bucket }
 type PageRow = BrochureContent & {page_no:number;photo_key:string|null;revision:number;updated_at:string;updated_by:string};
@@ -20,19 +20,44 @@ async function limitedBody(request:Request,max:number):Promise<Uint8Array>{
   finally {reader.releaseLock();}
   const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
 }
-async function readPage(env:BrochureEnv,pageNo:number){return env.DB.prepare('SELECT '+columns+' FROM sales_brochure_pages WHERE page_no=?').bind(pageNo).first<PageRow>();}
+function pageTable(pageNo:number){return pageNo===WELCOME_PAGE_ID?'sales_brochure_extra_pages':'sales_brochure_pages';}
+async function readPage(env:BrochureEnv,pageNo:number){return env.DB.prepare('SELECT '+columns+' FROM '+pageTable(pageNo)+' WHERE page_no=?').bind(pageNo).first<PageRow>();}
+type StructureRow={page_order:string;theme:BrochureTheme;adaptive:number;revision:number};
+async function readDocument(env:BrochureEnv):Promise<BrochureDocument>{
+  const structure=await env.DB.prepare('SELECT page_order,theme,adaptive,revision FROM sales_brochure_document WHERE id=1').first<StructureRow>();
+  if(!structure)throw new AuthError(503,'Brochure structure has not been initialised.');
+  const order=validateBrochureOrder(JSON.parse(structure.page_order));
+  const result=await env.DB.prepare('SELECT '+columns+' FROM sales_brochure_pages ORDER BY page_no').all<PageRow>();
+  const byId=new Map(result.results.map(row=>[row.page_no,row]));
+  if(order.includes(WELCOME_PAGE_ID)){const welcome=await readPage(env,WELCOME_PAGE_ID);if(welcome)byId.set(WELCOME_PAGE_ID,welcome);}
+  const pages=order.map(id=>{const row=byId.get(id);if(!row)throw new AuthError(503,'A saved brochure page is missing.');return asPage(row);});
+  return {order,theme:structure.theme,adaptive:Boolean(structure.adaptive),revision:structure.revision,pages};
+}
+
 function conflict(){return json({error:'This page has changed since you opened it. Copy any unsaved text, then reload the page and reconcile your edits.'},409);}
 export async function handleSalesBrochureApi(request:Request,env:BrochureEnv,identity:AuthIdentity):Promise<Response|null>{
   const url=new URL(request.url);
   if(!url.pathname.startsWith('/api/sales-brochure/'))return null;
   if(!isReportEditorHost(request)||!['admin','staff'].includes(identity.role))throw new AuthError(403,'Brochure access is restricted to authorised ProInspect staff.');
+  if(url.pathname==='/api/sales-brochure/document'){
+    if(request.method==='GET')return json(await readDocument(env));
+    if(request.method!=='PUT')return json({error:'Method not allowed.'},405);
+    let data:unknown;
+    const bytes=await limitedBody(request,MAX_JSON);
+    try{data=JSON.parse(new TextDecoder().decode(bytes));}catch{return json({error:'Invalid JSON.'},400);}
+    let settings;try{settings=validateBrochureSettings(data);}catch(error){return json({error:error instanceof Error?error.message:'Invalid document settings.'},400);}
+    const updated=await env.DB.prepare('UPDATE sales_brochure_document SET page_order=?,theme=?,adaptive=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND revision=? RETURNING revision')
+      .bind(JSON.stringify(settings.order),settings.theme,settings.adaptive?1:0,new Date().toISOString(),identity.email,settings.revision).first<{revision:number}>();
+    if(!updated)return json({error:'The brochure order or design settings changed. Reload saved pages before trying again.'},409);
+    return json(await readDocument(env));
+  }
   if(url.pathname==='/api/sales-brochure/pages'&&request.method==='GET'){
     const rows=await env.DB.prepare('SELECT '+columns+' FROM sales_brochure_pages ORDER BY page_no').all<PageRow>();
     return json(rows.results.map(asPage));
   }
   const match=url.pathname.match(/^\/api\/sales-brochure\/pages\/(\d{1,2})(\/photo)?$/);
   if(!match)return json({error:'Brochure route not found.'},404);
-  const pageNo=Number(match[1]); if(pageNo<1||pageNo>BROCHURE_PAGE_COUNT)return json({error:'Page not found.'},404);
+  const pageNo=Number(match[1]); if(pageNo<1||pageNo>WELCOME_PAGE_ID)return json({error:'Page not found.'},404);
   const row=await readPage(env,pageNo);if(!row)return json({error:'Page not found.'},404);
   if(match[2]){
     if(request.method==='GET'){
@@ -55,7 +80,7 @@ export async function handleSalesBrochureApi(request:Request,env:BrochureEnv,ide
       }
       let updated:PageRow|null;
       try{
-        updated=await env.DB.prepare('UPDATE sales_brochure_pages SET photo_key=?,revision=revision+1,updated_at=?,updated_by=? WHERE page_no=? AND revision=? RETURNING '+columns)
+        updated=await env.DB.prepare('UPDATE '+pageTable(pageNo)+' SET photo_key=?,revision=revision+1,updated_at=?,updated_by=? WHERE page_no=? AND revision=? RETURNING '+columns)
           .bind(key,new Date().toISOString(),identity.email,pageNo,expected).first<PageRow>();
       }catch(error){
         if(key)await env.REPORT_STORAGE.delete(key).catch(()=>undefined);
@@ -76,7 +101,7 @@ export async function handleSalesBrochureApi(request:Request,env:BrochureEnv,ide
   if(expected!==row.revision)return conflict();
   let content:BrochureContent;
   try{content=validateBrochureContent(body,pageNo);}catch(error){return json({error:error instanceof Error?error.message:'Invalid page content.'},400);}
-  const updated=await env.DB.prepare('UPDATE sales_brochure_pages SET category=?,title=?,subtitle=?,lead=?,body=?,callout_heading=?,callout_text=?,layout=?,revision=revision+1,updated_at=?,updated_by=? WHERE page_no=? AND revision=? RETURNING '+columns)
+  const updated=await env.DB.prepare('UPDATE '+pageTable(pageNo)+' SET category=?,title=?,subtitle=?,lead=?,body=?,callout_heading=?,callout_text=?,layout=?,revision=revision+1,updated_at=?,updated_by=? WHERE page_no=? AND revision=? RETURNING '+columns)
     .bind(content.category,content.title,content.subtitle,content.lead,content.body,content.callout_heading,content.callout_text,content.layout,new Date().toISOString(),identity.email,pageNo,expected).first<PageRow>();
   return updated?json(asPage(updated)):conflict();
 }
