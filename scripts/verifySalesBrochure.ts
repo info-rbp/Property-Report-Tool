@@ -31,7 +31,36 @@ const blob=await generateSalesBrochurePdf(rows);
 const bytes=new Uint8Array(await blob.arrayBuffer());assert(bytes.length>20000);
 const pdfText=new TextDecoder('latin1').decode(bytes);assert.match(pdfText,/\/Count 23\b/);
 const out=process.env.PDF_VERIFY_OUTPUT_DIR||'render-artifacts';mkdirSync(out,{recursive:true});writeFileSync(out+'/sales-brochure-review.pdf',bytes);
-const env={DB:{prepare(sql:string){return {bind(...params:any[]){return {first:async()=>db.query(sql).get(...params)};},all:async()=>({results:db.query(sql).all()})};}},REPORT_STORAGE:{}} as unknown as Parameters<typeof handleSalesBrochureApi>[1];
+// Verify the production page/photo topology, including the photo on the dense comparison table.
+const jpeg=new Uint8Array(readFileSync('src/assets/images/proinspect_logo_1790417355186.jpg'));
+assert(jpeg.length>1000 && jpeg[0]===255 && jpeg[1]===216);
+const populated=rows.map(page=>({...page,has_photo:![19,23].includes(page.page_no),revision:![19,23].includes(page.page_no)?2:1}));
+for(const page of populated){
+  const ops=planBrochurePage(page);
+  const photos=ops.filter(op=>op.kind==='photo');
+  assert.equal(photos.length,page.has_photo?1:0,'Unexpected photograph layout on page '+page.page_no);
+  for(const op of photos){assert(op.w>0&&op.h>0&&op.y+op.h<=278.001);}
+  const preview=renderToStaticMarkup(createElement(BrochurePreview,{page}));
+  if(page.has_photo){assert(preview.includes('/api/sales-brochure/pages/'+page.page_no+'/photo?revision=2'));assert(!preview.includes('Image pending'));}
+  else{assert(!preview.includes('Image pending'));}
+}
+const loaded:number[]=[];
+const populatedPdf=await generateSalesBrochurePdf(populated,async page=>{loaded.push(page.page_no);return jpeg;});
+assert.deepEqual(loaded,populated.filter(p=>p.has_photo).map(p=>p.page_no));
+const populatedBytes=new Uint8Array(await populatedPdf.arrayBuffer());
+const populatedText=new TextDecoder('latin1').decode(populatedBytes);
+assert.match(populatedText,/\/Count 23\b/);
+assert.match(populatedText,/\/Subtype\s*\/Image\b/);
+writeFileSync(out+'/sales-brochure-populated-photo-regression.pdf',populatedBytes);
+await assert.rejects(()=>generateSalesBrochurePdf(populated,async()=>{throw new Error('Photo unavailable');}),/Photo unavailable/);
+console.log('PASS: all 23 populated-photo layouts, authenticated preview URLs, 21 JPEG loads, complete A4 PDF and missing-image error.');
+
+const photoObjects=new Map<string,Uint8Array>();
+const env={DB:{prepare(sql:string){return {bind(...params:any[]){return {first:async()=>db.query(sql).get(...params)};},all:async()=>({results:db.query(sql).all()})};}},REPORT_STORAGE:{
+  async put(key:string,bytes:Uint8Array){photoObjects.set(key,new Uint8Array(bytes));},
+  async get(key:string){const bytes=photoObjects.get(key);return bytes?{body:bytes,size:bytes.length}:null;},
+  async delete(key:string){photoObjects.delete(key);}
+}} as unknown as Parameters<typeof handleSalesBrochureApi>[1];
 const identity={email:'fixture@example.invalid',role:'staff' as const,authMethod:'password' as const};
 const base='https://report.creation.proinspect.systems/api/sales-brochure/pages';
 const list=await handleSalesBrochureApi(new Request(base),env,identity);assert.equal(list?.status,200);const saved=await list!.json() as BrochurePage[];assert.equal(saved.length,23);assert(!('photo_key' in saved[0]));
@@ -41,4 +70,22 @@ const changed=await save();assert.equal(changed?.status,200);assert.equal((await
 assert.equal((await save())?.status,409);
 assert.equal((await handleSalesBrochureApi(new Request(base+'/24'),env,identity))?.status,404);
 await assert.rejects(()=>handleSalesBrochureApi(new Request('https://signing.proinspect.systems/api/sales-brochure/pages'),env,identity),/restricted/);
+// Exercise the same page-photo mutation and retrieval handler used by the deployed Worker.
+const photoPath=base+'/2/photo';
+const uploaded=await handleSalesBrochureApi(new Request(photoPath+'?revision=2',{method:'PUT',headers:{'Content-Type':'image/jpeg'},body:jpeg}),env,identity);
+assert.equal(uploaded?.status,200);
+const photoPage=await uploaded!.json() as BrochurePage;
+assert.equal(photoPage.revision,3);assert.equal(photoPage.has_photo,true);
+assert.equal(photoObjects.size,1);
+const retrieved=await handleSalesBrochureApi(new Request(photoPath+'?revision=3'),env,identity);
+assert.equal(retrieved?.status,200);assert.equal(retrieved!.headers.get('Content-Type'),'image/jpeg');
+assert.equal(retrieved!.headers.get('Cache-Control'),'private, no-store');
+assert.deepEqual(new Uint8Array(await retrieved!.arrayBuffer()),jpeg);
+assert.equal((await handleSalesBrochureApi(new Request(photoPath+'?revision=2'),env,identity))?.status,409);
+assert.equal((await handleSalesBrochureApi(new Request(photoPath+'?revision=2',{method:'DELETE'}),env,identity))?.status,409);
+const removed=await handleSalesBrochureApi(new Request(photoPath+'?revision=3',{method:'DELETE'}),env,identity);
+assert.equal(removed?.status,200);assert.equal((await removed!.json() as BrochurePage).has_photo,false);
+assert.equal((await handleSalesBrochureApi(new Request(photoPath+'?revision=4'),env,identity))?.status,404);
+assert.equal(photoObjects.size,1,'Immutable previous photo retained for recovery');
+console.log('PASS: authenticated photo upload, readback, private caching, stale revision protection, removal and retention.');
 console.log('Sales brochure: 23-page seed, all layouts, PDF export, preview, validation, revision conflicts and host boundary verified.');
