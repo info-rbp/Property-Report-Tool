@@ -1,5 +1,5 @@
 import { brochurePhotoUrl, contentOf } from '../types/salesBrochure';
-import type { BrochurePage } from '../types/salesBrochure';
+import type { BrochurePage, BrochureDocument, BrochureSettings } from '../types/salesBrochure';
 const base='/api/sales-brochure/pages';
 async function request<T>(path:string,init?:RequestInit):Promise<T>{
   const response=await fetch(path,{...init,credentials:'same-origin',cache:'no-store'});
@@ -7,6 +7,8 @@ async function request<T>(path:string,init?:RequestInit):Promise<T>{
   return response.json() as Promise<T>;
 }
 export const salesBrochureApi={
+  document:()=>request<BrochureDocument>('/api/sales-brochure/document'),
+  saveSettings:(settings:BrochureSettings)=>request<BrochureDocument>('/api/sales-brochure/document',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)}),
   list:()=>request<BrochurePage[]>(base),
   save:(page:BrochurePage)=>request<BrochurePage>(base+'/'+page.page_no,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...contentOf(page),revision:page.revision})}),
   photo:(page:BrochurePage,blob:Blob)=>request<BrochurePage>(brochurePhotoUrl(page),{method:'PUT',headers:{'Content-Type':'image/jpeg'},body:blob}),
