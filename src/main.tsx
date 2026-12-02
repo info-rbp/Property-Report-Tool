@@ -11,6 +11,6 @@ const root = createRoot(document.getElementById('root')!);
 
 root.render(
   <StrictMode>
-    {signingMatch ? <PublicSigningApp token={decodeURIComponent(signingMatch[1])} /> : <AuthGate>{/^\/sales-brochure\/?$/.test(window.location.pathname) ? <SalesBrochureEditor /> : <App />}</AuthGate>}
+    {signingMatch ? <PublicSigningApp token={decodeURIComponent(signingMatch[1])} /> : /^\/sales-brochure\/?$/.test(window.location.pathname) ? <AuthGate><SalesBrochureEditor /></AuthGate> : <AuthGate><App /></AuthGate>}
   </StrictMode>,
 );
