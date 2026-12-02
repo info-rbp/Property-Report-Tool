@@ -135,6 +135,7 @@ export function validateBrochureContent(input: unknown, pageNo:number): Brochure
   if(typeof raw.layout!=='string'||!(BROCHURE_LAYOUTS as readonly string[]).includes(raw.layout))throw new Error('Select a valid layout.');
   if((pageNo===1)!==(raw.layout==='cover'))throw new Error('Page 1 must be the cover; other pages cannot use the cover layout.');
   if(pageNo===WELCOME_PAGE_ID&&raw.layout!=='letter')throw new Error('The welcome-letter template uses the letter layout.');
+  if(pageNo<WELCOME_PAGE_ID&&raw.layout==='letter')throw new Error('Add a new client-letter page instead of changing an original service page.');
   for(const block of parseBrochureBody(raw.body as string)){
     if(block.kind==='table'){
       const columns=block.rows[0].length;
