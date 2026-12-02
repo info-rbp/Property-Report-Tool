@@ -126,7 +126,7 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
   }
   y=text(page.lead,M,y,CONTENT,11)+3;
   if(y>END)return null;
-  if(page.layout==='split'){
+  if(page.layout==='split'&&(page.has_photo||page.page_no<WELCOME_PAGE_ID)){
     const start=y, left=114;
     y=list(M,y,left,blocks);
     y=callout(M,y,left);
@@ -135,7 +135,7 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
   }else{
     y=page.layout==='cards'||(page.layout==='steps'&&adaptive)?cards(M,y,CONTENT,blocks):list(M,y,CONTENT,blocks);
     y=callout(M,y,CONTENT);
-    const needsPhoto=page.layout!=='table'||page.has_photo;
+    const needsPhoto=page.has_photo||(page.page_no<WELCOME_PAGE_ID&&page.layout!=='table');
     if(needsPhoto){
       const remaining=END-y;
       if(remaining<24)return null;
@@ -147,7 +147,7 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
 }
 export function planBrochurePage(page:BrochurePage,options:BrochureRenderOptions={}):BrochureOp[]{
   validateBrochureContent(page,page.page_no);
-  const order=validateBrochureOrder(options.order||(page.page_no===WELCOME_PAGE_ID?[1,WELCOME_PAGE_ID,...ORIGINAL_PAGE_ORDER.slice(1)]:ORIGINAL_PAGE_ORDER));
+  const order=validateBrochureOrder(options.order||(page.page_no>=WELCOME_PAGE_ID?[1,page.page_no,...ORIGINAL_PAGE_ORDER.slice(1)]:ORIGINAL_PAGE_ORDER));
   page=resolveBrochureReferences(page,order);
   // Keep the source's page numbers and cross-references intact. Do not truncate content.
   // Reject unsupported characters rather than silently replacing them.

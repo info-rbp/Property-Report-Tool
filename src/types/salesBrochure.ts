@@ -1,5 +1,8 @@
 export const BROCHURE_PAGE_COUNT = 23;
 export const WELCOME_PAGE_ID = 24;
+export const MAX_BROCHURE_PAGES = 100;
+export const MAX_CUSTOM_BROCHURE_PAGES = 250;
+export const MAX_BROCHURE_PAGE_ID = WELCOME_PAGE_ID + MAX_CUSTOM_BROCHURE_PAGES;
 export const ORIGINAL_PAGE_ORDER = Array.from({length:BROCHURE_PAGE_COUNT},(_,i)=>i+1);
 export const BROCHURE_LAYOUTS = ['cover','landscape','split','steps','cards','table','letter'] as const;
 export type BrochureLayout = typeof BROCHURE_LAYOUTS[number];
@@ -26,12 +29,38 @@ export const BROCHURE_DESIGN_GUIDE = {
 } as const;
 export type BrochureTheme = 'navy'|'editorial';
 export type BrochureSettings = {order:number[];theme:BrochureTheme;adaptive:boolean;revision:number};
-export type BrochureDocument = BrochureSettings & {pages:BrochurePage[]};
+export type ArchivedBrochurePage = Pick<BrochurePage,'page_no'|'title'|'layout'|'has_photo'|'revision'>;
+export type BrochureDocument = BrochureSettings & {pages:BrochurePage[];archivedPages:ArchivedBrochurePage[]};
+export type NewBrochureLayout = Exclude<BrochureLayout,'cover'>;
+export type NewBrochurePageResult = {document:BrochureDocument;pageId:number};
 export type BrochureRenderOptions = {order?:number[];theme?:BrochureTheme;adaptive?:boolean};
 export function brochurePalette(theme:BrochureTheme='navy'){return theme==='editorial'?EDITORIAL_BROCHURE_COLORS:BROCHURE_COLORS;}
 export function validateBrochureOrder(input:unknown):number[]{
-  if(!Array.isArray(input)||![BROCHURE_PAGE_COUNT,WELCOME_PAGE_ID].includes(input.length)||input[0]!==1||input.some(x=>typeof x!=='number'||!Number.isInteger(x)||x<1||x>WELCOME_PAGE_ID)||new Set(input).size!==input.length||ORIGINAL_PAGE_ORDER.some(id=>!input.includes(id)))throw new Error('Keep the cover first and include each existing page exactly once. The welcome letter is optional.');
+  if(!Array.isArray(input)||input.length<1||input.length>MAX_BROCHURE_PAGES||input[0]!==1||input.some(x=>typeof x!=='number'||!Number.isInteger(x)||x<1||x>MAX_BROCHURE_PAGE_ID)||new Set(input).size!==input.length)throw new Error('Keep the cover first, use each page at most once, and include no more than '+MAX_BROCHURE_PAGES+' pages.');
   return [...input] as number[];
+}
+export const NEW_BROCHURE_LAYOUTS:ReadonlyArray<{layout:NewBrochureLayout;label:string}>=[
+  {layout:'landscape',label:'Blank content / image and text'},
+  {layout:'split',label:'Split image and text'},
+  {layout:'cards',label:'Service cards'},
+  {layout:'steps',label:'Process / numbered steps'},
+  {layout:'table',label:'Comparison table'},
+  {layout:'letter',label:'Client letter'},
+];
+export function createBrochurePageContent(layout:unknown):BrochureContent{
+  if(!NEW_BROCHURE_LAYOUTS.some(item=>item.layout===layout))throw new Error('Choose a valid interior page template.');
+  const base:BrochureContent={category:'ADDITIONAL INFORMATION',title:'New page',subtitle:'',lead:'',body:'',callout_heading:'',callout_text:'',layout:layout as NewBrochureLayout};
+  if(layout==='letter')return {...base,category:'CLIENT CORRESPONDENCE',title:'Client letter',subtitle:'Prepared for [Client or organisation]',lead:'Dear [Client name],',body:'[Enter letter content]',callout_heading:'Kind regards,',callout_text:'[Sender name]\nProInspect Property Services'};
+  if(layout==='table')return {...base,title:'New comparison table',body:'|Item|Details|\n|[Item]|[Details]|'};
+  if(layout==='cards')return {...base,title:'New services page',body:'**[Service heading]**\n[Service description]'};
+  if(layout==='steps')return {...base,title:'New process page',body:'**01  [Step heading]**\n[Step description]'};
+  return base;
+}
+export function insertBrochurePage(order:number[],id:number,afterId:number):number[]{
+  validateBrochureOrder(order);
+  const after=order.indexOf(afterId);
+  if(after<0||order.includes(id)||id===1)throw new Error('Choose an existing position and a page not already included.');
+  const next=[...order];next.splice(after+1,0,id);return validateBrochureOrder(next);
 }
 export function validateBrochureSettings(input:unknown):BrochureSettings{
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Invalid brochure settings.');
@@ -54,13 +83,28 @@ export function moveBrochurePage(order:number[],id:number,to:number):number[]{
 // These exact phrases were present in the original imported draft. Resolve them by stable source ID without modifying saved copy.
 export function resolveBrochureReferences(page:BrochurePage,order:number[]):BrochurePage{
   const number=(id:number)=>String(pagePosition(id,order));
+  const active=(id:number)=>order.includes(id);
   const legacy=(s:string)=>{
-    if(page.page_no===5)s=s.replace('on page 19 or compare recurring inspection support on pages 16 and 23.','on page '+number(19)+' or compare recurring inspection support on pages '+number(16)+' and '+number(23)+'.');
-    if(page.page_no===12)s=s.replace('Selected guide prices are on page 19.','Selected guide prices are on page '+number(19)+'.');
-    if(page.page_no===15)s=s.replace(/See page (16|17|18|19)\./g,(_,n)=>'See page '+number(Number(n))+'.');
-    return s.replace(/\[\[page:(\d+)\]\]/g,(_,id)=>number(Number(id)));
+    if(page.page_no===5){
+      const rates=active(19)?'See selected one-off rates on page '+number(19):'';
+      const recurring=[16,23].filter(active).map(number);
+      const compare=recurring.length?'compare recurring inspection support on '+(recurring.length===1?'page ':'pages ')+recurring.join(' and '):'';
+      const replacement=rates&&compare?rates+' or '+compare+'.':rates?rates+'.':compare?'Please '+compare+'.':'Request an individually agreed scope and quotation.';
+      s=s.replace('See selected one-off rates on page 19 or compare recurring inspection support on pages 16 and 23.',replacement);
+    }
+    if(page.page_no===12)s=s.replace('Selected guide prices are on page 19.',active(19)?'Selected guide prices are on page '+number(19)+'.':'Request a tailored quotation.');
+    if(page.page_no===15)s=s.replace(/See page (16|17|18|19)\./g,(_,n)=>active(Number(n))?'See page '+number(Number(n))+'.':'');
+    // Explicit reference tokens remain stored; an excluded destination is visibly marked rather than assigned a false page number.
+    return s.replace(/\bpage\s+\[\[page:(\d+)\]\]/gi,(_,id)=>active(Number(id))?'page '+number(Number(id)):'a section not included in this draft').replace(/\[\[page:(\d+)\]\]/g,(_,id)=>active(Number(id))?number(Number(id)):'[section not included]');
   };
   const next={...page};for(const key of Object.keys(BROCHURE_FIELD_LIMITS) as BrochureTextKey[])next[key]=legacy(next[key]);return next;
+}
+export function missingBrochureReferences(page:BrochurePage,order:number[]):number[]{
+  const ids=new Set<number>();
+  for(const key of Object.keys(BROCHURE_FIELD_LIMITS) as BrochureTextKey[]){
+    for(const match of page[key].matchAll(/\[\[page:(\d+)\]\]/g)){const id=Number(match[1]);if(!order.includes(id))ids.add(id);}
+  }
+  return [...ids];
 }
 
 export function parseBrochureBody(body:string): BrochureBlock[] {
@@ -90,7 +134,8 @@ export function validateBrochureContent(input: unknown, pageNo:number): Brochure
   if(!(raw.title as string).trim())throw new Error('A page title is required.');
   if(typeof raw.layout!=='string'||!(BROCHURE_LAYOUTS as readonly string[]).includes(raw.layout))throw new Error('Select a valid layout.');
   if((pageNo===1)!==(raw.layout==='cover'))throw new Error('Page 1 must be the cover; other pages cannot use the cover layout.');
-  if((pageNo===WELCOME_PAGE_ID)!==(raw.layout==='letter'))throw new Error('The welcome-letter template uses the letter layout.');
+  if(pageNo===WELCOME_PAGE_ID&&raw.layout!=='letter')throw new Error('The welcome-letter template uses the letter layout.');
+  if(pageNo<WELCOME_PAGE_ID&&raw.layout==='letter')throw new Error('Add a new client-letter page instead of changing an original service page.');
   for(const block of parseBrochureBody(raw.body as string)){
     if(block.kind==='table'){
       const columns=block.rows[0].length;

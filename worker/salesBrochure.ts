@@ -1,6 +1,6 @@
 import { AuthError, isReportEditorHost } from './auth';
 import type { AuthIdentity } from './auth';
-import { WELCOME_PAGE_ID, validateBrochureContent, validateBrochureSettings, validateBrochureOrder } from '../src/types/salesBrochure';
+import { WELCOME_PAGE_ID, MAX_BROCHURE_PAGES, MAX_BROCHURE_PAGE_ID, createBrochurePageContent, insertBrochurePage, validateBrochureContent, validateBrochureSettings, validateBrochureOrder } from '../src/types/salesBrochure';
 import type { BrochurePage, BrochureContent, BrochureDocument, BrochureTheme } from '../src/types/salesBrochure';
 
 interface BrochureEnv { DB:D1Database; REPORT_STORAGE:R2Bucket }
@@ -20,25 +20,57 @@ async function limitedBody(request:Request,max:number):Promise<Uint8Array>{
   finally {reader.releaseLock();}
   const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
 }
-function pageTable(pageNo:number){return pageNo===WELCOME_PAGE_ID?'sales_brochure_extra_pages':'sales_brochure_pages';}
+function pageTable(pageNo:number){return pageNo>WELCOME_PAGE_ID?'sales_brochure_custom_pages':pageNo===WELCOME_PAGE_ID?'sales_brochure_extra_pages':'sales_brochure_pages';}
 async function readPage(env:BrochureEnv,pageNo:number){return env.DB.prepare('SELECT '+columns+' FROM '+pageTable(pageNo)+' WHERE page_no=?').bind(pageNo).first<PageRow>();}
 type StructureRow={page_order:string;theme:BrochureTheme;adaptive:number;revision:number};
 async function readDocument(env:BrochureEnv):Promise<BrochureDocument>{
   const structure=await env.DB.prepare('SELECT page_order,theme,adaptive,revision FROM sales_brochure_document WHERE id=1').first<StructureRow>();
   if(!structure)throw new AuthError(503,'Brochure structure has not been initialised.');
   const order=validateBrochureOrder(JSON.parse(structure.page_order));
-  const result=await env.DB.prepare('SELECT '+columns+' FROM sales_brochure_pages ORDER BY page_no').all<PageRow>();
+  const result=await env.DB.prepare('SELECT '+columns+' FROM sales_brochure_pages UNION ALL SELECT '+columns+' FROM sales_brochure_extra_pages UNION ALL SELECT '+columns+' FROM sales_brochure_custom_pages ORDER BY page_no').all<PageRow>();
   const byId=new Map(result.results.map(row=>[row.page_no,row]));
-  if(order.includes(WELCOME_PAGE_ID)){const welcome=await readPage(env,WELCOME_PAGE_ID);if(welcome)byId.set(WELCOME_PAGE_ID,welcome);}
+  const included=new Set(order);
   const pages=order.map(id=>{const row=byId.get(id);if(!row)throw new AuthError(503,'A saved brochure page is missing.');return asPage(row);});
-  return {order,theme:structure.theme,adaptive:Boolean(structure.adaptive),revision:structure.revision,pages};
+  const archivedPages=result.results.filter(row=>!included.has(row.page_no)).map(row=>({page_no:row.page_no,title:row.title,layout:row.layout,has_photo:Boolean(row.photo_key),revision:row.revision}));
+  return {order,theme:structure.theme,adaptive:Boolean(structure.adaptive),revision:structure.revision,pages,archivedPages};
 }
 
+function structureConflict(){return json({error:'The brochure order or design settings changed. Reload saved pages before trying again.'},409);}
+async function createPage(request:Request,env:BrochureEnv,identity:AuthIdentity):Promise<Response>{
+  if(request.method!=='POST')return json({error:'Method not allowed.'},405);
+  const bytes=await limitedBody(request,MAX_JSON);
+  let raw:unknown;try{raw=JSON.parse(new TextDecoder().decode(bytes));}catch{return json({error:'Invalid JSON.'},400);}
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return json({error:'Invalid page creation request.'},400);
+  const input=raw as Record<string,unknown>;
+  const expected=revisionOf(input.revision);
+  const current=await readDocument(env);
+  if(current.revision!==expected)return structureConflict();
+  if(current.order.length>=MAX_BROCHURE_PAGES)return json({error:'This draft has reached the '+MAX_BROCHURE_PAGES+'-page limit. Remove a page before adding another.'},400);
+  if(typeof input.afterId!=='number'||!current.order.includes(input.afterId))return json({error:'Choose an existing page after which to insert.'},400);
+  const id=Math.max(WELCOME_PAGE_ID,...current.order,...current.archivedPages.map(p=>p.page_no))+1;
+  if(id>MAX_BROCHURE_PAGE_ID)return json({error:'The custom-page storage limit has been reached. Restore or edit a previously saved page.'},400);
+  let content:BrochureContent;
+  try{content=validateBrochureContent(createBrochurePageContent(input.layout),id);}catch(error){return json({error:error instanceof Error?error.message:'Invalid page template.'},400);}
+  const order=insertBrochurePage(current.order,id,input.afterId);
+  const now=new Date().toISOString();
+  // Both writes commit as one D1 transaction and share the same document revision guard.
+  // A stale browser inserts nothing and cannot leave an orphan page.
+  const results=await env.DB.batch([
+    env.DB.prepare('INSERT INTO sales_brochure_custom_pages ('+columns+') SELECT ?,?,?,?,?,?,?,?,?,NULL,1,?,? WHERE EXISTS (SELECT 1 FROM sales_brochure_document WHERE id=1 AND revision=?)')
+      .bind(id,content.category,content.title,content.subtitle,content.lead,content.body,content.callout_heading,content.callout_text,content.layout,now,identity.email,expected),
+    env.DB.prepare('UPDATE sales_brochure_document SET page_order=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND revision=? AND EXISTS (SELECT 1 FROM sales_brochure_custom_pages WHERE page_no=?)')
+      .bind(JSON.stringify(order),now,identity.email,expected,id)
+  ]);
+  if(results.every(result=>result.meta.changes===0))return structureConflict();
+  if(results.length!==2||results.some(result=>!result.success||result.meta.changes!==1))throw new Error('Brochure page creation failed its consistency check.');
+  return json({document:await readDocument(env),pageId:id},201);
+}
 function conflict(){return json({error:'This page has changed since you opened it. Copy any unsaved text, then reload the page and reconcile your edits.'},409);}
 export async function handleSalesBrochureApi(request:Request,env:BrochureEnv,identity:AuthIdentity):Promise<Response|null>{
   const url=new URL(request.url);
   if(!url.pathname.startsWith('/api/sales-brochure/'))return null;
   if(!isReportEditorHost(request)||!['admin','staff'].includes(identity.role))throw new AuthError(403,'Brochure access is restricted to authorised ProInspect staff.');
+  if(url.pathname==='/api/sales-brochure/document/pages')return createPage(request,env,identity);
   if(url.pathname==='/api/sales-brochure/document'){
     if(request.method==='GET')return json(await readDocument(env));
     if(request.method!=='PUT')return json({error:'Method not allowed.'},405);
@@ -46,18 +78,22 @@ export async function handleSalesBrochureApi(request:Request,env:BrochureEnv,ide
     const bytes=await limitedBody(request,MAX_JSON);
     try{data=JSON.parse(new TextDecoder().decode(bytes));}catch{return json({error:'Invalid JSON.'},400);}
     let settings;try{settings=validateBrochureSettings(data);}catch(error){return json({error:error instanceof Error?error.message:'Invalid document settings.'},400);}
+    const current=await readDocument(env);
+    if(current.revision!==settings.revision)return structureConflict();
+    const known=new Set([...current.order,...current.archivedPages.map(p=>p.page_no)]);
+    if(settings.order.some(id=>!known.has(id)))return json({error:'One or more selected pages do not exist.'},400);
     const updated=await env.DB.prepare('UPDATE sales_brochure_document SET page_order=?,theme=?,adaptive=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND revision=? RETURNING revision')
       .bind(JSON.stringify(settings.order),settings.theme,settings.adaptive?1:0,new Date().toISOString(),identity.email,settings.revision).first<{revision:number}>();
-    if(!updated)return json({error:'The brochure order or design settings changed. Reload saved pages before trying again.'},409);
+    if(!updated)return structureConflict();
     return json(await readDocument(env));
   }
   if(url.pathname==='/api/sales-brochure/pages'&&request.method==='GET'){
     const rows=await env.DB.prepare('SELECT '+columns+' FROM sales_brochure_pages ORDER BY page_no').all<PageRow>();
     return json(rows.results.map(asPage));
   }
-  const match=url.pathname.match(/^\/api\/sales-brochure\/pages\/(\d{1,2})(\/photo)?$/);
+  const match=url.pathname.match(/^\/api\/sales-brochure\/pages\/(\d{1,3})(\/photo)?$/);
   if(!match)return json({error:'Brochure route not found.'},404);
-  const pageNo=Number(match[1]); if(pageNo<1||pageNo>WELCOME_PAGE_ID)return json({error:'Page not found.'},404);
+  const pageNo=Number(match[1]); if(pageNo<1||pageNo>MAX_BROCHURE_PAGE_ID)return json({error:'Page not found.'},404);
   const row=await readPage(env,pageNo);if(!row)return json({error:'Page not found.'},404);
   if(match[2]){
     if(request.method==='GET'){
