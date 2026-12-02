@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import { BROCHURE_FIELD_LIMITS, BROCHURE_LAYOUTS, WELCOME_PAGE_ID, brochurePalette, brochurePhotoUrl, contentOf, validateBrochureOrder, moveBrochurePage } from '../types/salesBrochure';
+import { BROCHURE_DESIGN_GUIDE, BROCHURE_FIELD_LIMITS, BROCHURE_LAYOUTS, WELCOME_PAGE_ID, brochurePalette, brochurePhotoUrl, contentOf, validateBrochureOrder, moveBrochurePage } from '../types/salesBrochure';
 import type { BrochurePage, BrochureTextKey, BrochureLayout, BrochureDocument, BrochureSettings, BrochureRenderOptions, BrochureTheme } from '../types/salesBrochure';
 import { salesBrochureApi,prepareBrochurePhoto } from '../lib/salesBrochureApi';
 import { generateSalesBrochurePdf,planBrochurePage,WIDTH,HEIGHT } from '../lib/salesBrochurePdf';
@@ -104,6 +104,7 @@ export default function SalesBrochureEditor(){
           {position>0&&draft&&<label className="block text-sm font-semibold">Move selected page to<select className="block border rounded p-2 mt-1 font-normal" disabled={busy||dirty} value={position} onChange={e=>move(draft.page_no,Number(e.target.value))}>{pages.slice(1).map((p,i)=><option key={p.page_no} value={i+1}>Position {i+2}</option>)}</select></label>}
         </div>
         <p className="text-xs text-slate-600">Changes to order and theme save immediately. Save any text edits first. The adaptive renderer adjusts layouts and photo frames to use available page space without removing copy. Use [[page:19]] to reference original page ID 19.</p>
+        <details className="border-t border-slate-200 pt-3"><summary className="cursor-pointer text-sm font-semibold">Brochure design guidelines</summary><p className="text-xs text-slate-600 mt-2">{BROCHURE_DESIGN_GUIDE.source}</p><ul className="list-disc pl-5 mt-2 text-sm space-y-1">{BROCHURE_DESIGN_GUIDE.rules.map(rule=><li key={rule}>{rule}</li>)}</ul><div className="flex flex-wrap gap-2 mt-3">{[palette.navy,palette.cyan,palette.lightCyan,palette.stone,palette.pale,palette.ink].map(color=><span key={color} className="flex items-center gap-1 text-xs"><span className="inline-block w-5 h-5 border border-slate-300 rounded" style={{backgroundColor:color}}/>{color}</span>)}</div></details>
       </section>}
       {error&&<div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">{error}</div>}
       {notice&&<div role="status" className="rounded border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900">{notice}</div>}

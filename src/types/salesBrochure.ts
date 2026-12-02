@@ -13,6 +13,17 @@ export type BrochurePage = BrochureContent & {page_no: number; revision: number;
 export type BrochureBlock = {kind:'item'; heading:string; text:string} | {kind:'paragraph'; text:string} | {kind:'table'; rows:string[][]};
 export const BROCHURE_COLORS = {navy:'#102D53', cyan:'#167884', lightCyan:'#72D2D9', body:'#425961', pale:'#E8EFF2', line:'#DCE5E8', white:'#FFFFFF', coverPanel:'#193A5E', ink:'#102D53', stone:'#F5F7F8'};
 export const EDITORIAL_BROCHURE_COLORS = {navy:'#102E35', cyan:'#147B79', lightCyan:'#E6BD84', body:'#4A6067', pale:'#E9EFEC', line:'#DCE5DF', white:'#FFFFFF', coverPanel:'#193B41', ink:'#142F38', stone:'#F5F3EE'};
+export const BROCHURE_DESIGN_GUIDE = {
+  source:'ProInspect Public Website Design Guide v1.1 (29 November 2026), adapted to A4 print.',
+  rules:[
+    'Use a single clear page heading, restrained editorial hierarchy and readable body copy.',
+    'Use the navy/cyan source brochure palette by default; the authorised deep-green, teal, gold, stone and sage editorial palette is available as an alternative.',
+    'Use a full-page dark cover, compact repeating header and footer, thin dividers, consistent cards and meaningful property photography.',
+    'Use adaptive spacing, photo crops and split features to reduce unnecessary blank space while retaining all content.',
+    'Keep the document as a review draft. Service scope, pricing, allowances and legal terms require approval before client issue.',
+    'Use the existing ProInspect text wordmark. PDF typography uses Helvetica-compatible print metrics until approved Inter font assets are supplied.'
+  ],
+} as const;
 export type BrochureTheme = 'navy'|'editorial';
 export type BrochureSettings = {order:number[];theme:BrochureTheme;adaptive:boolean;revision:number};
 export type BrochureDocument = BrochureSettings & {pages:BrochurePage[]};
