@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { inflateSync } from 'node:zlib';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { Database } from 'bun:sqlite';
 import { createElement } from 'react';
@@ -54,6 +55,25 @@ const populatedBytes=new Uint8Array(await populatedPdf.arrayBuffer());
 const populatedText=new TextDecoder('latin1').decode(populatedBytes);
 assert.match(populatedText,/\/Count 23\b/);
 assert.match(populatedText,/\/Subtype\s*\/Image\b/);
+// Inspect the actual PDF content streams, rather than only the planned photo bounds.
+// A painted rectangle followed by W cannot clip an oversized image over the copy.
+let photoClipCount=0;
+for(const match of populatedText.matchAll(/<<[^<>]*\/Filter\s*\/FlateDecode[^<>]*>>\s*stream\r?\n/g)){
+  const start=(match.index??0)+match[0].length;
+  const length=Number(match[0].match(/\/Length\s+(\d+)\b/)?.[1]);
+  if(!Number.isFinite(length)||length<=0)continue;
+  const stream=inflateSync(populatedBytes.subarray(start,start+length)).toString('latin1');
+  assert.doesNotMatch(stream,/\bre\s+S\s+W\s+n\b/,'Clipping rectangle was painted before clipping');
+  photoClipCount+=(stream.match(/\bre\s+W\s+n\b/g)||[]).length;
+}
+assert.equal(photoClipCount,loaded.length,'Every photo must have a live clipping path');
+const floorPlan={...populated[12],category:'CO-LIVING FLOOR PLAN',title:'One property, two rental strategies',subtitle:'Illustrative comparison',lead:'',body:'**Traditional rental**\n$890/week.\n\n**Co-living**\n$2,100/week at full occupancy.',callout_heading:'ASSESS THE REAL RETURN',callout_text:'Illustrative income before costs.',layout:'landscape' as const};
+const diagramOps=planBrochurePage(floorPlan,{theme:'editorial',adaptive:true});
+const diagram=diagramOps.find(op=>op.kind==='photo');
+assert(diagram?.kind==='photo'&&diagram.fit==='contain');
+const explanation=diagramOps.find(op=>op.kind==='text'&&op.value==='Traditional rental');
+assert(explanation&&explanation.y>diagram.y+diagram.h,'Floor-plan explanation must follow the complete image');
+assert(renderToStaticMarkup(createElement(BrochurePreview,{page:floorPlan})).includes('xMidYMid meet'));
 writeFileSync(out+'/sales-brochure-populated-photo-regression.pdf',populatedBytes);
 await assert.rejects(()=>generateSalesBrochurePdf(populated,async()=>{throw new Error('Photo unavailable');}),/Photo unavailable/);
 console.log('PASS: all 23 populated-photo layouts, authenticated preview URLs, 21 JPEG loads, complete A4 PDF and missing-image error.');

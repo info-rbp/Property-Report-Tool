@@ -4,7 +4,7 @@ import type { BrochurePage, BrochureBlock, BrochureRenderOptions, BrochureLayout
 
 type Rect = {kind:'rect';x:number;y:number;w:number;h:number;color:string};
 type Text = {kind:'text';x:number;y:number;value:string;size:number;bold:boolean;color:string};
-type Photo = {kind:'photo';x:number;y:number;w:number;h:number;fill:string};
+type Photo = {kind:'photo';x:number;y:number;w:number;h:number;fill:string;fit:'cover'|'contain'};
 export type BrochureOp = Rect|Text|Photo;
 export const WIDTH=210, HEIGHT=297;
 const M=14, END=278, CONTENT=182;
@@ -18,7 +18,7 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
   const C=brochurePalette(options.theme),isCover=page.layout==='cover',adaptive=options.adaptive!==false;
   const ops:BrochureOp[]=[];
   const rect=(x:number,y:number,w:number,h:number,color:string)=>ops.push({kind:'rect',x,y,w,h,color});
-  const photo=(x:number,y:number,w:number,h:number)=>ops.push({kind:'photo',x,y,w,h,fill:isCover?C.coverPanel:C.pale});
+  const photo=(x:number,y:number,w:number,h:number,fit:'cover'|'contain'='cover')=>ops.push({kind:'photo',x,y,w,h,fill:isCover?C.coverPanel:C.pale,fit});
   const text=(s:string,x:number,y:number,w:number,pt:number,bold=false,color=C.body)=>{
     if(!s.trim())return y;
     const size=pt*scale, step=size*0.435;
@@ -50,7 +50,8 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
   };
   const table=(rows:string[][],x:number,y:number,w:number)=>{
     const n=rows[0].length;
-    const ratios=n===2?[0.74,0.26]:n===3?[0.24,0.38,0.38]:n===5?[0.29,0.1775,0.1775,0.1775,0.1775]:Array(n).fill(1/n);
+    const priceTable=n===2&&/price|fee|cost|amount/i.test(rows[0][1]);
+    const ratios=n===2?(priceTable?[0.74,0.26]:[0.40,0.60]):n===3?[0.44,0.28,0.28]:n===5?[0.29,0.1775,0.1775,0.1775,0.1775]:Array(n).fill(1/n);
     const widths=ratios.map(r=>w*r);
     for(let r=0;r<rows.length;r++){
       const header=r===0, pt=n>=5?8.1:n===2?9.4:9.2;
@@ -126,7 +127,15 @@ function compose(pdf:jsPDF,page:BrochurePage,scale:number,options:BrochureRender
   }
   y=text(page.lead,M,y,CONTENT,11)+3;
   if(y>END)return null;
-  if(page.layout==='split'&&(page.has_photo||page.page_no<WELCOME_PAGE_ID)){
+  // Floor-plan diagrams are evidence, not decorative photography: display the complete image above its explanation.
+  if(page.layout==='landscape'&&page.has_photo&&/\bFLOOR PLAN\b/i.test(page.category)){
+    const h=125;
+    if(y+h+5>END)return null;
+    photo(M,y+2,CONTENT,h,'contain');
+    y=list(M,y+h+5,CONTENT,blocks);
+    y=callout(M,y,CONTENT);
+    if(y>END)return null;
+  }else if(page.layout==='split'&&(page.has_photo||page.page_no<WELCOME_PAGE_ID)){
     const start=y, left=114;
     y=list(M,y,left,blocks);
     y=callout(M,y,left);
@@ -193,8 +202,10 @@ export async function generateSalesBrochurePdf(pages:BrochurePage[],loadPhoto: (
         pdf.setFillColor(op.fill);pdf.rect(op.x,op.y,op.w,op.h,'F');
         if(image){
           const props=pdf.getImageProperties(image);
-          const scale=Math.max(op.w/props.width,op.h/props.height),w=props.width*scale,h=props.height*scale;
-          pdf.saveGraphicsState();pdf.rect(op.x,op.y,op.w,op.h);pdf.clip();pdf.discardPath();
+          const scale=(op.fit==='contain'?Math.min:Math.max)(op.w/props.width,op.h/props.height),w=props.width*scale,h=props.height*scale;
+          // jsPDF's default rect style strokes and consumes the path (S), leaving nothing for W to clip.
+          // Defer painting with a null style so the clipping rectangle remains the current path.
+          pdf.saveGraphicsState();pdf.rect(op.x,op.y,op.w,op.h,null);pdf.clip();pdf.discardPath();
           pdf.addImage(image,'JPEG',op.x+(op.w-w)/2,op.y+(op.h-h)/2,w,h,undefined,'FAST');pdf.restoreGraphicsState();
         }else{
           font(pdf,9,false);pdf.setTextColor(page.layout==='cover'?C.white:C.body);pdf.text('Image pending',op.x+op.w/2,op.y+op.h/2,{align:'center'});
